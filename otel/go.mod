@@ -2,7 +2,7 @@ module github.com/code19m/taskmill/otel
 
 go 1.26.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/code19m/taskmill v0.17.0
