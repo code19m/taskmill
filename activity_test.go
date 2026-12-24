@@ -52,75 +52,101 @@ func TestActivityCountsAttempts(t *testing.T) {
 	}
 }
 
+// A worker writes its counts while it runs, and gives up a write that takes
+// longer than the time between two writes, to try it again. Here a
+// transaction holds activity_writes until a write has failed.
+func TestActivityIsWrittenWhileTheWorkerRuns(t *testing.T) {
+	t.Parallel()
+	logs := &logRecorder{}
+	e := newEnv(t).withLogger(t, slog.New(logs))
+	w := newWorker(t, e, &taskmill.WorkerConfig{Handlers: noopHandlers(), Queues: defaultQueue(1)})
+	taskmill.SetTiming(w, taskmill.Timing{Activity: time.Second})
+
+	busy := e.begin(t)
+	e.txExec(t, busy, "LOCK TABLE {s}.activity_writes")
+	startWorker(t, w)
+	e.waitState(t, e.enqueue(t, sendEmail{}, nil), taskmill.StateCompleted)
+	waitFor(t, "a write to fail", func() bool { return len(operationLines(logs.all())["record activity"]) > 0 })
+	if err := busy.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the count of the task", func() bool { return completedAttempts(t, e) == 1 })
+}
+
 // A worker adds its counts to the activity once, also when it cannot tell
-// whether a write of them committed: a write that runs out of time may
-// commit all the same, as one whose commit waits for a standby, or not.
-// Here a trigger delays the first write that adds completed attempts past
-// the write's deadline, before or at its commit, and records in
-// slow_writes whether that write committed.
+// whether a write of them committed: a write that it gave up may commit all
+// the same, as one whose commit waits for a standby, or fail. The next try
+// waits for the end of the first. Here a trigger holds the first try at its
+// commit, also once it is canceled, until the next try waits for it. The
+// table first_try gets a row if the first try commits.
 func TestActivityCountsAWriteInDoubtOnce(t *testing.T) {
 	t.Parallel()
-	const (
-		atCommit = "CONSTRAINT TRIGGER slow_write AFTER INSERT OR UPDATE ON {s}.activity DEFERRABLE INITIALLY DEFERRED"
-		// The trigger goes on through cancels, the worker's at its deadline
-		// or others that a pooler sends, as a commit that waits for a
-		// standby does. Only a cancel in the microseconds between two steps
-		// ends it, so a step does not divide the worker's deadline: its
-		// cancel lands well inside one.
-		committing = `FOR i IN 1..29 LOOP
-            BEGIN
-                PERFORM pg_sleep(0.07);
-            EXCEPTION WHEN query_canceled THEN
-            END;
-        END LOOP;`
-	)
 	for _, c := range []struct {
 		name      string
-		trigger   string // the trigger, and when it runs
-		slow      string // what it does: it takes longer than the write's deadline
-		committed bool   // whether the slow write commits
+		end       string // how the trigger ends the commit that the worker gave up
+		committed bool   // whether that commit succeeds
 	}{
-		{"a commit that ends after the deadline", atCommit, committing, true},
-		{"a commit that fails after the deadline", atCommit, committing + " RAISE EXCEPTION 'no';", false},
-		{"a statement that the deadline cancels", "TRIGGER slow_write BEFORE INSERT OR UPDATE ON {s}.activity", "PERFORM pg_sleep(1);", false},
+		{"a commit that succeeds", "", true},
+		{"a commit that fails", "RAISE EXCEPTION 'no';", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			e := newEnv(t)
-			e.exec(t, `CREATE TABLE {s}.slow_writes (at timestamptz)`)
-			e.exec(t, `CREATE SEQUENCE {s}.slow_once`)
+			e.exec(t, `CREATE TABLE {s}.first_try (at timestamptz)`)
+			e.exec(t, `CREATE SEQUENCE {s}.canceled`)
 			e.exec(t, `
-CREATE FUNCTION {s}.slow_write() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION {s}.hold_commit() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    IF NEW.completed > coalesce(OLD.completed, 0) AND nextval('{s}.slow_once') = 1 THEN
-        INSERT INTO {s}.slow_writes VALUES (now());
-        `+c.slow+`
-    END IF;
-    RETURN NEW;
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended('{s}', 0));
+    RETURN NULL;
+EXCEPTION WHEN query_canceled THEN
+    INSERT INTO {s}.first_try VALUES (now());
+    PERFORM nextval('{s}.canceled');
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended('{s}', 0));
+    `+c.end+`
+    RETURN NULL;
 END $$`)
-			e.exec(t, `CREATE `+c.trigger+` FOR EACH ROW EXECUTE FUNCTION {s}.slow_write()`)
+			e.exec(t, `CREATE CONSTRAINT TRIGGER hold_commit AFTER INSERT ON {s}.activity
+			           DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION {s}.hold_commit()`)
 
-			w := newWorker(t, e, &taskmill.WorkerConfig{Handlers: noopHandlers(), Queues: defaultQueue(5)})
-			taskmill.SetTiming(w, taskmill.Timing{Activity: 300 * time.Millisecond})
-			ids := make([]int64, 5)
-			for i := range ids {
-				ids[i] = e.enqueue(t, sendEmail{}, nil)
+			w := newWorker(t, e, &taskmill.WorkerConfig{Handlers: noopHandlers(), Queues: defaultQueue(1)})
+			flush := func(ctx context.Context) <-chan struct{} {
+				flushed := make(chan struct{})
+				go func() {
+					defer close(flushed)
+					taskmill.FlushActivity(ctx, w)
+				}()
+				return flushed
 			}
-			stop := startWorker(t, w)
-			for _, id := range ids {
-				e.waitState(t, id, taskmill.StateCompleted)
+
+			held := e.begin(t)
+			e.txExec(t, held, "SELECT pg_advisory_xact_lock(hashtextextended('{s}', 0))")
+			ctx, giveUp := context.WithCancel(t.Context())
+			taskmill.Tally(w, taskmill.DefaultQueue, 3)
+			first := flush(ctx)
+			// The worker gives the write up only once the trigger waits. At a
+			// deadline, the cancel could come before the trigger runs, on a
+			// busy machine, and end the write.
+			e.waitBlockedCount(t, 1)
+			giveUp()
+			recv(t, first, "the worker to give up the first try")
+			waitFor(t, "the first try to be canceled", func() bool {
+				return e.count(t, "SELECT count(*) FROM {s}.canceled WHERE is_called") == 1
+			})
+
+			taskmill.Tally(w, taskmill.DefaultQueue, 2)
+			next := flush(t.Context())
+			e.waitBlockedCount(t, 2)
+			if err := held.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
 			}
-			waitFor(t, "the counts of the 5 tasks", func() bool { return completedAttempts(t, e) >= 5 })
-			stop()
+			recv(t, next, "the next try to end")
 
 			if n := completedAttempts(t, e); n != 5 {
 				t.Errorf("the activity counts %d completed attempts, want 5", n)
 			}
-			if e.count(t, `SELECT count(*) FROM {s}.slow_once WHERE is_called`) == 0 {
-				t.Fatal("no write was slow")
-			}
-			if got := e.count(t, `SELECT count(*) FROM {s}.slow_writes`) == 1; got != c.committed {
-				t.Errorf("the slow write committed: %t, want %t", got, c.committed)
+			if got := e.count(t, "SELECT count(*) FROM {s}.first_try") == 1; got != c.committed {
+				t.Errorf("the first try committed: %t, want %t", got, c.committed)
 			}
 		})
 	}
