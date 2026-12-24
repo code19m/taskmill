@@ -2,14 +2,13 @@
 # and CI run uses the same versions. They are deliberately kept out of go.mod:
 # see docs/design/dependencies.md. Dependabot does not update them.
 # gorelease, which compares APIs (not GoReleaser), comes from golang.org/x/exp,
-# which has no releases: it is pinned to a commit. govulncheck stays at v1.9.0:
-# v1.10.0 fails to type-check the standard library of Go 1.27.
-GOLANGCI_LINT_VERSION := v2.15.0
-GOVULNCHECK_VERSION   := v1.9.0
+# which has no releases: it is pinned to a commit.
+GOLANGCI_LINT_VERSION := v2.16.0
+GOVULNCHECK_VERSION   := v1.11.0
 ACTIONLINT_VERSION    := v1.7.12
-GORELEASER_VERSION    := v2.20.3
-SYFT_VERSION          := v1.57.2
-GORELEASE_VERSION     := v0.0.0-20261124000051-d6646c509b6d
+GORELEASER_VERSION    := v2.20.7
+SYFT_VERSION          := v1.58.0
+GORELEASE_VERSION     := v0.0.0-20261221221335-b60be12c2001
 
 # The repository's modules: the core, the integrations that need modules of
 # their own, the examples that use other libraries, and the browser tests of
