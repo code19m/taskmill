@@ -55,6 +55,14 @@ From v1.0.0 on, this is the promise:
     ([list](errors.md#error-classes));
   - the outbox's queue, `outbox`, and its task kind,
     `taskmill.outbox.message`;
+  - the names of the dashboard's actions, in `ui.Action.Name`, such as
+    `retry task` ([list](taskmill-ui.md#actions-in-the-log));
+  - what a page around the dashboard uses: the parameter `theme`,
+    `TaskmillTheme.set`, and the attributes `data-live-toggle` and
+    `data-state` of [the Live button](dashboard-pages.md#the-live-button),
+    with its states;
+  - the header `X-Taskmill-Live` on the requests that a page of the dashboard
+    [sends by itself](../production/security.md#protect-the-dashboard);
   - the metadata keys of a scheduled run, `taskmill.schedule` and
     `taskmill.scheduled_for`, and the format of the second: RFC 3339 with
     the schedule's offset from UTC, to the microsecond.
@@ -68,6 +76,7 @@ From v1.0.0 on, this is the promise:
 | What | What to do |
 |---|---|
 | A new error code or error class | Treat one you don't know like any other failure. |
+| A new action of the dashboard, with a new `ui.Action.Name` | In your `ui.Config.BeforeAction`, refuse a name that you don't know, if not everyone may do everything. |
 | A new metadata key that starts with `taskmill.` | The prefix belongs to taskmill: don't start your own keys with it. taskmill does not reject such a key, but a later release may set it. |
 | Log messages and their attributes | Match on the [current list](log-messages.md), and check it when you upgrade. |
 | Error messages | Test errors with `errors.Is`, never by their text. |

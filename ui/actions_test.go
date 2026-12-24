@@ -2,12 +2,17 @@ package ui_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"html"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -373,6 +378,173 @@ func TestReadOnly(t *testing.T) {
 	}
 }
 
+// The application's hook gets every action before it runs, with what the
+// action is on, and the context of the request, which ends with its time.
+// Here it refuses each action, and none reaches the database.
+func TestBeforeActionGetsEveryAction(t *testing.T) {
+	t.Parallel()
+	client, _, _, _, trips := setupCounting(t)
+	type userKey struct{}
+	var got []ui.Action
+	dashboard := handler(t, client, &ui.Config{BeforeAction: func(ctx context.Context, a ui.Action) error {
+		if _, limited := ctx.Deadline(); !limited || ctx.Value(userKey{}) != "ann" {
+			t.Errorf("%s: the context has the user %v, and a deadline: %t", a.Name, ctx.Value(userKey{}), limited)
+		}
+		got = append(got, a)
+		return ui.Refuse("Not today.")
+	}})
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dashboard.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey{}, "ann")))
+	})
+
+	actions := map[string]ui.Action{
+		"/tasks/7/retry":                        {Name: "retry task", TaskID: 7},
+		"/tasks/7/cancel":                       {Name: "cancel task", TaskID: 7},
+		"/tasks/7/delete?queue=mail&state=dead": {Name: "delete task", TaskID: 7},
+		"/tasks/bulk/retry?state=dead&since=2026-03-14T14:00Z&before=2026-03-14T14:40Z": {Name: "retry tasks", Filter: taskmill.TaskFilter{
+			States:        []taskmill.State{taskmill.StateDead},
+			FinishedSince: time.Date(2026, 3, 14, 14, 0, 0, 0, time.UTC), FinishedBefore: time.Date(2026, 3, 14, 14, 40, 0, 0, time.UTC),
+		}},
+		"/tasks/bulk/cancel?queue=mail&queue=default&kind=greet&group=a": {Name: "cancel tasks", Filter: taskmill.TaskFilter{
+			Queues: []string{"mail", "default"}, Kinds: []string{"greet"}, GroupKeys: []string{"a"},
+		}},
+		"/tasks/bulk/delete?kind=greet&since=2026-03-14T14:00Z": {Name: "delete tasks", Filter: taskmill.TaskFilter{
+			Kinds: []string{"greet"}, CreatedSince: time.Date(2026, 3, 14, 14, 0, 0, 0, time.UTC),
+		}},
+		"/queues/pause?name=mail&range=6h": {Name: "pause queue", Queue: "mail"},
+		"/queues/resume?name=mail":         {Name: "resume queue", Queue: "mail"},
+		"/schedules/pause?name=nightly":    {Name: "pause schedule", Schedule: "nightly"},
+		"/schedules/resume?name=nightly":   {Name: "resume schedule", Schedule: "nightly"},
+		"/schedules/run?name=nightly":      {Name: "run schedule", Schedule: "nightly"},
+	}
+	before := trips.n.Load()
+	for target, want := range actions {
+		got = nil
+		if rec := post(t, h, target, "same-origin"); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "<p>Not today.</p>") {
+			t.Errorf("POST %s: status %d, want 403 and the hook's message\n%s", target, rec.Code, rec.Body)
+		}
+		if !reflect.DeepEqual(got, []ui.Action{want}) {
+			t.Errorf("POST %s: the hook got %+v, want %+v", target, got, want)
+		}
+	}
+	if n := trips.n.Load() - before; n != 0 {
+		t.Errorf("the refused actions made %d round trips to the database, want none", n)
+	}
+
+	// A new route of an action needs a case here: it must run the hook too.
+	for _, route := range postRoutes(t) {
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(actions)), func(target string) bool {
+			target, _, _ = strings.Cut(target, "?")
+			match, _ := path.Match(strings.ReplaceAll(route, "1", "*"), target)
+			return match
+		}) {
+			t.Errorf("no action of this test is a POST %s", route)
+		}
+	}
+}
+
+// The hook gets no request that the dashboard refuses by itself: one from
+// another site, one to a read-only dashboard, one that is no action, or one
+// that would act on every task. Nor does it get the pages that ask before an
+// action, which change nothing.
+func TestBeforeActionGetsNoOtherRequest(t *testing.T) {
+	t.Parallel()
+	client := setup(t)
+	hook := func(_ context.Context, a ui.Action) error {
+		t.Errorf("the hook got %+v", a)
+		return nil
+	}
+	h := handler(t, client, &ui.Config{BeforeAction: hook})
+	const pause = "/queues/pause?name=mail"
+	if rec := post(t, h, pause, "cross-site"); rec.Code != http.StatusForbidden {
+		t.Errorf("an action from another site: status %d, want 403", rec.Code)
+	}
+	if rec := post(t, handler(t, client, &ui.Config{BeforeAction: hook, ReadOnly: true}), pause, "same-origin"); rec.Code != http.StatusForbidden {
+		t.Errorf("an action on a read-only dashboard: status %d, want 403", rec.Code)
+	}
+	for target, want := range map[string]int{
+		"/tasks/7/archive": http.StatusNotFound, "/tasks/x/retry": http.StatusNotFound, "/tasks/bulk/archive?state=dead": http.StatusNotFound,
+		"/queues/archive?name=mail": http.StatusNotFound, "/schedules/archive?name=nightly": http.StatusNotFound,
+		"/tasks/bulk/delete": http.StatusBadRequest, "/tasks/bulk/delete?state=dead&since=yesterday": http.StatusBadRequest,
+	} {
+		if rec := post(t, h, target, "same-origin"); rec.Code != want {
+			t.Errorf("POST %s: status %d, want %d", target, rec.Code, want)
+		}
+	}
+	for _, target := range []string{pause, "/tasks/bulk/delete?state=dead"} {
+		if code, _, _ := get(t, h, target); code != http.StatusOK {
+			t.Errorf("GET %s: status %d, want 200", target, code)
+		}
+	}
+}
+
+// An action that the hook stops does not run, and its page says so: with the
+// message of a refusal, as text, or, if the hook failed, without its error,
+// which only the log has. The page leads back to where the action was sent
+// from. An action that the hook lets through runs.
+func TestBeforeActionStopsTheAction(t *testing.T) {
+	t.Parallel()
+	client, _, schema := setupDB(t)
+	res, err := client.Enqueue(t.Context(), greet{Name: "x"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var log strings.Builder
+	var answer error // of the hook
+	h := handler(t, client, &ui.Config{
+		Logger:       slog.New(slog.NewTextHandler(&log, nil)),
+		BeforeAction: func(context.Context, ui.Action) error { return answer },
+	})
+	page := "/tasks/" + strconv.FormatInt(res.ID, 10)
+	back := []string{"primary " + page + " Back to the task"}
+	for _, c := range []struct {
+		what   string
+		answer error
+		want   wantStatus
+	}{
+		{"a refusal", ui.Refuse("Only <b>on-call</b> may cancel."), wantStatus{
+			http.StatusForbidden, "Action refused", "<p>Only &lt;b&gt;on-call&lt;/b&gt; may cancel.</p>", back, false,
+		}},
+		{"a refusal in another error", fmt.Errorf("taskmill: check the user: %w", ui.Refuse("Ask on-call.")), wantStatus{
+			http.StatusForbidden, "Action refused", "<p>Ask on-call.</p>", back, false,
+		}},
+		{"a refusal without a message", ui.Refuse(""), wantStatus{
+			http.StatusForbidden, "Action refused", "<p>The application refused this action.</p>", back, false,
+		}},
+		{"a hook that failed", errors.New("dial tcp 127.0.0.1:5432: connection refused"), wantStatus{
+			http.StatusInternalServerError, "The action did not run",
+			"<p>The application checks each action first, and the check failed. The server log has the details.</p>", back, true,
+		}},
+	} {
+		answer = c.answer
+		checkStatusPage(t, c.what, post(t, h, page+"/cancel", "same-origin"), c.want, schema)
+	}
+
+	// A client that went away gets no answer, as anywhere.
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	answer = gone.Err()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(gone, http.MethodPost, page+"/cancel", nil))
+	if rec.Body.Len() != 0 {
+		t.Errorf("a client that went away got an answer of %d bytes, want none", rec.Body.Len())
+	}
+
+	if info, err := client.Get(t.Context(), res.ID); err != nil || info.State != taskmill.StateAvailable {
+		t.Errorf("after actions that the hook stopped, the task is %v, %v; want it as it was", info, err)
+	}
+	if got, want := log.String(), `level=WARN msg="dashboard request failed" path=`+page+`/cancel error="BeforeAction: dial tcp 127.0.0.1:5432: connection refused"`; strings.Count(got, "\n") != 1 || !strings.Contains(got, want) {
+		t.Errorf("the log has\n%s\nwant one line, of the hook that failed: %s", got, want)
+	}
+
+	answer = nil
+	send(t, h, page+"/cancel", http.StatusSeeOther)
+	if info, err := client.Get(t.Context(), res.ID); err != nil || info.State != taskmill.StateCanceled {
+		t.Errorf("after an action that the hook let through, the task is %v, %v; want it canceled", info, err)
+	}
+}
+
 // actionLog records what the dashboard logs: every message, and each action
 // with its target.
 type actionLog struct {
@@ -474,7 +646,7 @@ func TestBulkActions(t *testing.T) {
 
 	// The dialog shows why an action failed, under the title of that page.
 	if rec := post(t, h, "/tasks/bulk/delete", "same-origin"); rec.Code != http.StatusBadRequest ||
-		!strings.Contains(rec.Body.String(), `data-dialog-title="Invalid request"`) {
+		!strings.Contains(rec.Body.String(), `data-dialog-title="Choose filters first"`) {
 		t.Fatalf("bulk delete without filters: %d\n%s", rec.Code, rec.Body)
 	}
 
@@ -545,7 +717,18 @@ func TestBulkActionStopsInTime(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	hops := slowBulk(t, handler(t, client, nil), picks, "/tasks/bulk/cancel?queue=default")
+	var steps []ui.Action
+	h := handler(t, client, &ui.Config{BeforeAction: func(_ context.Context, a ui.Action) error {
+		steps = append(steps, a)
+		return nil
+	}})
+	hops := slowBulk(t, h, picks, "/tasks/bulk/cancel?queue=default")
+
+	// Each request is an action to the application's hook.
+	step := ui.Action{Name: "cancel tasks", Filter: taskmill.TaskFilter{Queues: []string{"default"}}}
+	if want := slices.Repeat([]ui.Action{step}, len(hops)); !reflect.DeepEqual(steps, want) {
+		t.Errorf("in %d requests, the hook got %+v, want %+v each time", len(hops), steps, step)
+	}
 
 	// Each page on the way counts the tasks so far.
 	so := 0

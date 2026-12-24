@@ -186,6 +186,42 @@ func TestBasicAuth(t *testing.T) {
 	}
 }
 
+// A page that does not update itself asks whether the session has ended, at
+// its own address. The answer to a login that still holds is no page, and
+// reads nothing from the database. A login that does not gets the answer of
+// a live update. Only a GET asks: an action stays an action.
+func TestSessionCheck(t *testing.T) {
+	t.Parallel()
+	client, _, _, _, trips := setupCounting(t)
+	h := handler(t, client, &ui.Config{Prefix: "/tm", BasicAuth: &ui.BasicAuth{Username: "ops", Password: "s3cret"}})
+	ask := func(method, target, password string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), method, target, nil)
+		req.SetBasicAuth("ops", password)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.Header.Set("X-Taskmill-Live", "session")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	before := trips.n.Load()
+	if rec := ask(http.MethodGet, "/tm/tasks?state=dead", "s3cret"); rec.Code != http.StatusNoContent || rec.Body.Len() != 0 {
+		t.Errorf("while the login holds: status %d and %d bytes, want 204 and none", rec.Code, rec.Body.Len())
+	}
+	if n := trips.n.Load() - before; n != 0 {
+		t.Errorf("the answer took %d round trips to the database, want none", n)
+	}
+	if rec := ask(http.MethodGet, "/tm/tasks?state=dead", "changed"); rec.Code != http.StatusUnauthorized || rec.Header().Get("WWW-Authenticate") != "" {
+		t.Errorf("once the login does not: status %d, %v; want 401, and no login prompt", rec.Code, rec.Header())
+	}
+	if rec := ask(http.MethodPost, "/tm/queues/pause?name=mail", "s3cret"); rec.Code != http.StatusSeeOther {
+		t.Errorf("an action: status %d, want 303", rec.Code)
+	}
+	if got := pausedQueues(t, client); !slices.Equal(got, []string{"mail"}) {
+		t.Errorf("after the action, the queues %q are paused, want mail", got)
+	}
+}
+
 // A dashboard with a prefix answers only for the paths under it, and never
 // sends a client to a path outside it.
 func TestPrefixKeepsRequestsAndRedirects(t *testing.T) {
@@ -251,6 +287,32 @@ func TestFrameAncestors(t *testing.T) {
 	if csp := header.Get("Content-Security-Policy"); !strings.Contains(csp, "frame-ancestors 'self' https://admin.example.com") ||
 		header.Get("X-Frame-Options") != "" {
 		t.Fatalf("got %v", header)
+	}
+}
+
+// An embedded dashboard has the header of any other, less the logo and the
+// theme switch, which the page around it has: on the pages of the sections,
+// and on those that ask before an action or say why something failed.
+func TestEmbeddedHeader(t *testing.T) {
+	t.Parallel()
+	client := setup(t)
+	own := regexp.MustCompile(`(?s)<a class="logo".*?</a>|<div class="seg theme-seg.*?</div>`)
+	header := func(h http.Handler, target string) string {
+		_, body, _ := get(t, h, target)
+		return regexp.MustCompile(`(?s)<header.*?</header>`).FindString(body)
+	}
+	for _, readOnly := range []bool{false, true} {
+		plain := handler(t, client, &ui.Config{ReadOnly: readOnly})
+		embedded := handler(t, client, &ui.Config{ReadOnly: readOnly, Embedded: true})
+		for _, target := range []string{"/", "/tasks", "/schedules", "/workers", "/tasks/bulk/retry?state=dead", "/tasks/0"} {
+			whole, got := header(plain, target), header(embedded, target)
+			if n := len(own.FindAllString(whole, -1)); n != 2 {
+				t.Fatalf("%s: found %d of the logo and the theme switch, want both in\n%s", target, n, whole)
+			}
+			if want := own.ReplaceAllString(whole, ""); !slices.Equal(strings.Fields(got), strings.Fields(want)) {
+				t.Errorf("%s, embedded, read-only %t: the header is\n%s\nwant\n%s", target, readOnly, got, want)
+			}
+		}
 	}
 }
 

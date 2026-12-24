@@ -33,7 +33,7 @@ metrics of the `otel` module ([Metrics and traces](metrics.md)).
 | `*taskmill.PermanentError` | [`PermanentError`](https://pkg.go.dev/github.com/code19m/taskmill#PermanentError) | An attempt fails with it |
 | A Go type name, such as `*errors.errorString` | Your own error: see [package `otel`](https://pkg.go.dev/github.com/code19m/taskmill/otel) | An attempt fails with it |
 
-## Errors that your handler returns
+## Errors that your code returns
 
 Your handler chooses what happens to its task with
 [`Permanent`](https://pkg.go.dev/github.com/code19m/taskmill#Permanent) and
@@ -41,6 +41,10 @@ Your handler chooses what happens to its task with
 return a [`*PermanentError`](https://pkg.go.dev/github.com/code19m/taskmill#PermanentError)
 and a [`*SnoozeError`](https://pkg.go.dev/github.com/code19m/taskmill#SnoozeError).
 [Handle tasks](../guides/handle-tasks.md) says which one to return when.
+
+A function of yours that runs before the dashboard's actions refuses one
+with [`ui.Refuse`](https://pkg.go.dev/github.com/code19m/taskmill/ui#Refuse).
+[Protect it](../guides/dashboard.md#protect-it) shows how.
 
 ## Error history codes
 

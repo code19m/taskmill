@@ -1,7 +1,9 @@
 package browsertest
 
 import (
+	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"github.com/chromedp/chromedp/kb"
 
 	"github.com/code19m/taskmill"
+	"github.com/code19m/taskmill/ui"
 )
 
 type greet struct{}
@@ -111,6 +114,7 @@ func TestUpdateTouchesOnlyTheRowsThatChange(t *testing.T) {
 
 // A link shows its page in place, without loading the page anew, and the
 // back and forward buttons show the pages that the tab showed, as they were.
+// The script's header says that the reader asked for the page of the link.
 func TestNavigationAndHistoryShowPagesInPlace(t *testing.T) {
 	s := newSite(t)
 	p := s.open(t, "/")
@@ -123,6 +127,7 @@ func TestNavigationAndHistoryShowPagesInPlace(t *testing.T) {
 	}
 	p.click(`.nav-item[href="/workers"]`)
 	p.waitFor(shows("/workers", "Workers"), "the link to the workers")
+	s.waitLive(t, 0, func(r liveRequest) bool { return r == liveRequest{"/workers", "1", false, http.StatusOK} })
 
 	for _, step := range []struct {
 		name, path, title string
@@ -431,13 +436,13 @@ func TestLiveUpdateKeepsAnUnchangedPageAndShowsAChangedOne(t *testing.T) {
 	// The first update learns the ETag of the page on screen.
 	skip := len(s.requests())
 	p.update()
-	s.waitLive(t, skip, func(r liveRequest) bool { return r.path == "/tasks" && r.status == 200 })
+	s.waitLive(t, skip, func(r liveRequest) bool { return r == liveRequest{"/tasks", "update", false, http.StatusOK} })
 
 	// A second later, the time of the task's creation reads anew.
 	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
 	skip = len(s.requests())
 	p.update()
-	s.waitLive(t, skip, func(r liveRequest) bool { return r.path == "/tasks" && r.asked && r.status == 304 })
+	s.waitLive(t, skip, func(r liveRequest) bool { return r == liveRequest{"/tasks", "update", true, http.StatusNotModified} })
 	if !eval[bool](p, `document.querySelector("tbody tr").mark === true && document.querySelectorAll("tbody tr").length === 1`) {
 		t.Error("the page changed after an update that it got 304 for")
 	}
@@ -448,6 +453,98 @@ func TestLiveUpdateKeepsAnUnchangedPageAndShowsAChangedOne(t *testing.T) {
 	if got := eval[[]string](p, `[...document.querySelectorAll("tbody tr")].map((row) => row.dataset.key + (row.mark ? "*" : ""))`); !slices.Equal(got, []string{key(second), key(first) + "*"}) {
 		t.Errorf("the list after the update is %q, want the new task, then the task that was there, as the same element (*)", got)
 	}
+}
+
+// The Live button says how the page is, in the words and with the data-state
+// that docs/reference/dashboard-pages.md lists for the pages around it.
+func TestLiveButtonSaysHowThePageIs(t *testing.T) {
+	s := newSite(t)
+	p := s.open(t, "/tasks")
+	p.waitFor(started, "the script starting")
+	says := func(state, words string) {
+		t.Helper()
+		p.waitFor(`(({ dataset, textContent }) => dataset.state === `+js(state)+` && textContent.trim() === `+js(words)+`)(
+			document.querySelector("[data-live-toggle]"))`, "the Live button saying "+words)
+	}
+	says("live", "Live")
+	p.click("[data-live-toggle]")
+	says("paused", "Paused")
+	p.click("[data-live-toggle]")
+	says("live", "Live")
+
+	s.exec(t, "ALTER TABLE {s}.tasks RENAME TO tasks_gone")
+	p.update()
+	says("stale", "Reconnecting")
+	p.run(`Object.defineProperty(navigator, "onLine", { value: false, configurable: true }); dispatchEvent(new Event("offline"))`)
+	says("offline", "Offline")
+	s.signedOut.Store(true)
+	p.run(`delete navigator.onLine`)
+	p.update()
+	says("signed-out", "Signed out")
+}
+
+// A page that does not update itself says that the session ended before the
+// reader's next click finds out: a page whose updates are paused, one that
+// asks before an action, and one whose reader is busy with a menu. A minute
+// after the last request of the script, it asks only that, and an answer
+// that the session holds changes nothing.
+func TestPageThatDoesNotUpdateSaysThatTheSessionEnded(t *testing.T) {
+	const state = `document.querySelector("[data-live-toggle]").dataset.state`
+	for _, c := range []struct {
+		page, path string
+		start      func(*page)
+		state      string
+	}{
+		{"paused", "/tasks", func(p *page) { p.click("[data-live-toggle]") }, "paused"},
+		{"asks before an action", "/tasks/bulk/retry?state=dead", func(*page) {}, "live"},
+		{"waits for its reader", "/tasks", func(p *page) { p.click("details.sel > summary"); p.update() }, "live"},
+	} {
+		t.Run(c.page, func(t *testing.T) {
+			s := newSite(t)
+			p := s.open(t, c.path)
+			p.waitFor(started, "the script starting")
+			c.start(p)
+			p.later()
+			s.waitLive(t, 0, func(r liveRequest) bool {
+				return r == liveRequest{c.path, "session", false, http.StatusNoContent}
+			})
+			if got := eval[string](p, state); got != c.state {
+				t.Errorf("while the session holds, the page says %q, want %q", got, c.state)
+			}
+
+			s.signedOut.Store(true)
+			p.later()
+			p.waitFor(state+` === "signed-out"`, "the page saying that the session ended")
+		})
+	}
+}
+
+// An action that the application's hook refuses says why in the dialog that
+// asked, as plain text, over the page as it was. One that does not ask, as
+// Resume, says it in place of the page.
+func TestRefusedActionSaysWhy(t *testing.T) {
+	const why = "Only <b>on-call</b> can do this."
+	s := newSiteWith(t, &ui.Config{BeforeAction: func(context.Context, ui.Action) error { return ui.Refuse(why) }})
+	if err := s.client.PauseQueue(t.Context(), "mail"); err != nil {
+		t.Fatal(err)
+	}
+
+	path := "/tasks/" + key(s.enqueue(t, 1)[0])
+	p := s.open(t, path)
+	p.click(`a[href$="/cancel"]`)
+	p.waitFor(`document.getElementById("confirm-dialog").open`, "the dialog")
+	p.click(`[data-confirm-button]`)
+	p.waitFor(`document.querySelector("#confirm-dialog h2").textContent === "Action refused"`, "the refusal")
+	if got := eval[[]any](p, `(() => {
+		const dialog = document.getElementById("confirm-dialog");
+		return [dialog.open, dialog.querySelector("[data-confirm-text]").textContent, dialog.querySelector("[data-confirm-button]").hidden, location.pathname];
+	})()`); !slices.Equal(got, []any{true, why, true, path}) {
+		t.Errorf("the dialog is %v; want it open, with %q, without its main button, over %s", got, why, path)
+	}
+
+	p = s.open(t, "/")
+	p.click(`tr[data-key="mail"] form button`)
+	p.waitFor(`document.querySelector("#main h1").textContent === "Action refused" && document.querySelector("#main p").textContent === `+js(why), "the page of the refusal")
 }
 
 // What the pointer rests on shows its title at once, in a tooltip of the

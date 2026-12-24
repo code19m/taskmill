@@ -163,7 +163,7 @@ export function address(url, mode) {
 export async function navigate(url, mode) {
   const turn = nextTurn();
   const slow = setTimeout(() => progress(true), SLOW_MS);
-  let result = await load(url.href, null);
+  let result = await load(url.href);
   clearTimeout(slow);
   if (turn !== turns || result.kind === "aborted") return; // a newer change takes over
   progress(false);

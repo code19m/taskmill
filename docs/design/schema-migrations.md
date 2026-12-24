@@ -125,4 +125,4 @@ fails if a migration would read more than `MaxBlockingIndexRows`.
 - [Deploys](../production/deploys.md#run-migrations): how to run `Migrate`, and what to do when the guard refuses
 - [Lists by creation time](schema-creation-order.md#what-the-creation-order-costs): what migration 7 costs
 
-**Next:** [The API's shape](api-shape.md)
+**Next:** [How the dashboard is built](dashboard.md)

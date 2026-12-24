@@ -100,7 +100,7 @@ func newLogger(format string, w io.Writer) (*slog.Logger, error) {
 // config is the command's settings.
 type config struct {
 	databaseURL, schema, addr, prefix string
-	readOnly                          bool
+	readOnly, embedded                bool
 	auth                              *ui.BasicAuth
 	frameAncestors                    []string
 }
@@ -124,12 +124,12 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return r == ',' || unicode.IsSpace(r)
 	})
 
-	if v := getenv("TASKMILL_UI_READ_ONLY"); v != "" {
-		readOnly, err := strconv.ParseBool(v)
-		if err != nil {
-			return c, fmt.Errorf("TASKMILL_UI_READ_ONLY: %w", err)
-		}
-		c.readOnly = readOnly
+	var err error
+	if c.readOnly, err = parseBool(getenv("TASKMILL_UI_READ_ONLY")); err != nil {
+		return c, fmt.Errorf("TASKMILL_UI_READ_ONLY: %w", err)
+	}
+	if c.embedded, err = parseBool(getenv("TASKMILL_UI_EMBEDDED")); err != nil {
+		return c, fmt.Errorf("TASKMILL_UI_EMBEDDED: %w", err)
 	}
 
 	if password := getenv("TASKMILL_UI_PASSWORD"); password != "" {
@@ -140,6 +140,15 @@ func loadConfig(getenv func(string) string) (config, error) {
 		c.auth = &ui.BasicAuth{Username: user, Password: password}
 	}
 	return c, nil
+}
+
+// parseBool returns the value of a variable that is on or off: off if it is
+// not set.
+func parseBool(v string) (bool, error) {
+	if v == "" {
+		return false, nil
+	}
+	return strconv.ParseBool(v)
 }
 
 // errDatabaseURL refuses a connection string, and says nothing about it, so
@@ -243,7 +252,7 @@ func serve(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 func handler(pool *pgxpool.Pool, client *taskmill.Client, cfg config, logger *slog.Logger) (http.Handler, error) {
 	dashboard, err := ui.New(client, &ui.Config{
 		Prefix: cfg.prefix, ReadOnly: cfg.readOnly, BasicAuth: cfg.auth,
-		FrameAncestors: cfg.frameAncestors, Logger: logger,
+		FrameAncestors: cfg.frameAncestors, Embedded: cfg.embedded, Logger: logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("TASKMILL_UI_*: %w", err)

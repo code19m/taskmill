@@ -31,6 +31,7 @@ export function loadWhole(url) {
 }
 
 export let inflight = null; // the page request in flight: see load
+export let lastAsked = Date.now(); // when the last request left; at first, when the page came
 
 // page reads a page of the interface from its HTML. It returns nothing
 // for other HTML, such as a login page.
@@ -54,10 +55,15 @@ export function timeOut(control) {
 // page in its place), "elsewhere" (a page that is not the dashboard's),
 // "signed-out", or "aborted". A page is "failed" when it says that the
 // server failed: it tries again. Its url is where the server led, if it did.
-export async function request(url, { etag = null, body = null, control = new AbortController() } = {}) {
+// Its header tells the server what the page asks for by itself: "update", a
+// live update, or "session", only whether the session has ended, to which
+// "signed-out" is the one answer that says something. For the reader, it
+// says "1".
+export async function request(url, { asks = "1", etag = null, body = null, control = new AbortController() } = {}) {
+  lastAsked = Date.now();
   const stopWaiting = timeOut(control);
   try {
-    const headers = { "X-Taskmill-Live": "1" };
+    const headers = { "X-Taskmill-Live": asks };
     if (etag) headers["If-None-Match"] = etag;
     const response = await fetch(url, {
       method: body ? "POST" : "GET", body, headers, cache: "no-store", credentials: "same-origin",
@@ -87,14 +93,14 @@ export async function request(url, { etag = null, body = null, control = new Abo
   }
 }
 
-// load fetches a page. It is the only page request in flight: a newer one
-// abandons it.
-export async function load(url, etag) {
+// load fetches a page, with the options of request. It is the only page
+// request in flight: a newer one abandons it.
+export async function load(url, options) {
   inflight?.abort();
   const control = new AbortController();
   inflight = control;
   try {
-    return await request(url, { etag, control });
+    return await request(url, { ...options, control });
   } finally {
     if (inflight === control) inflight = null;
   }

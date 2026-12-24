@@ -407,7 +407,8 @@ func TestTaskListKeepsItsRangeOfFinishTimes(t *testing.T) {
 
 // A list in creation order keeps its range the same way: through "Load
 // more", on the page after 250 tasks, which starts below the list's last
-// task in the order of the creation times, and on the way back.
+// task in the order of the creation times, and on the way back. It keeps no
+// theme: the reader may have chosen another one since.
 func TestTaskListKeepsItsRangeOfCreationTimes(t *testing.T) {
 	t.Parallel()
 	client, pool, schema := setupDB(t)
@@ -425,7 +426,7 @@ func TestTaskListKeepsItsRangeOfCreationTimes(t *testing.T) {
 	h := handler(t, client, nil)
 
 	const kept = "before=2021-03-04T12%3A01%3A00Z&queue=mail&since=2021-03-04T07%3A41%3A00Z"
-	body, ids := listTasks(t, h, "/tasks?queue=mail&since=2021-03-04T12:41:00%2B05:00&before=2021-03-04T12:01")
+	body, ids := listTasks(t, h, "/tasks?queue=mail&since=2021-03-04T12:41:00%2B05:00&before=2021-03-04T12:01&theme=dark")
 	if !slices.Equal(ids, newestFirst[:50]) {
 		t.Fatalf("the list starts with %v, want the 50 tasks that were created last in the range", ids)
 	}

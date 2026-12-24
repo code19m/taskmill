@@ -143,6 +143,7 @@ These pages are for contributors.
 - [Queue statistics and health](design/schema-statistics.md)
 - [Rows that taskmill did not write](design/schema-rows.md)
 - [Schema migrations](design/schema-migrations.md)
+- [How the dashboard is built](design/dashboard.md)
 - [The API's shape](design/api-shape.md)
 - [Dependencies and modules](design/dependencies.md)
 - [Benchmarks](design/benchmarks.md)

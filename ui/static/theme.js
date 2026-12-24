@@ -2,7 +2,8 @@
 // Until someone picks Light or Dark, follow the device, also when it changes.
 // A page that embeds the interface can pick one with ?theme=light, dark, or
 // system. The choice is remembered where the browser allows storage, and
-// holds for this page where it does not.
+// then leaves the address, so that a page loaded anew keeps a later choice.
+// Where it does not, the choice holds for this page.
 (() => {
   // Controls that need the script show from the first paint. The script
   // marks the page once it started, before DOMContentLoaded. Without the
@@ -16,13 +17,18 @@
 
   const key = "taskmill-theme";
   const valid = (value) => value === "light" || value === "dark";
-  const asked = new URLSearchParams(location.search).get("theme");
+  const address = new URL(location.href);
+  const asked = address.searchParams.get("theme");
   let choice = valid(asked) ? asked : "system";
   try {
     if (valid(asked)) localStorage.setItem(key, asked);
     if (asked === "system" || asked === "auto") localStorage.removeItem(key);
     const saved = localStorage.getItem(key);
     if (valid(saved)) choice = saved;
+    if (asked != null) {
+      address.searchParams.delete("theme");
+      history.replaceState(history.state, "", address);
+    }
   } catch {
     // Storage is blocked, as it can be in another site's frame: the address
     // decides for this page, and nothing is remembered.

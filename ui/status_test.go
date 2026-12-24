@@ -76,7 +76,7 @@ func TestStatusPages(t *testing.T) {
 	check("a failure", serve(http.MethodGet, "/workers"), wantStatus{
 		http.StatusInternalServerError, "Something went wrong",
 		"The dashboard could not read what this page shows. The server log has the details.",
-		[]string{"primary /workers Try again", "quiet / Back to the overview"},
+		[]string{"primary  Try again", "quiet / Back to the overview"},
 		true,
 	})
 	rename("workers_gone", "workers")
@@ -85,10 +85,10 @@ func TestStatusPages(t *testing.T) {
 	pool.Reset() // the connections that the pool holds go too
 	const unreachable, title = "The dashboard is running, but it cannot connect to its database.", "Can’t reach the database"
 	check("the overview without its database", serve(http.MethodGet, "/"), wantStatus{
-		http.StatusServiceUnavailable, title, unreachable, []string{"primary / Try again"}, true,
+		http.StatusServiceUnavailable, title, unreachable, []string{"primary  Try again"}, true,
 	})
 	check("a list without its database", serve(http.MethodGet, "/tasks?state=dead"), wantStatus{
-		http.StatusServiceUnavailable, title, unreachable, []string{"primary /tasks?state=dead Try again", "quiet / Back to the overview"}, true,
+		http.StatusServiceUnavailable, title, unreachable, []string{"primary  Try again", "quiet / Back to the overview"}, true,
 	})
 	check("an action without its database", serve(http.MethodPost, "/tasks/"+id+"/retry"), wantStatus{
 		http.StatusServiceUnavailable, title, unreachable + " The action did not finish: check the page before you try again.",
@@ -136,7 +136,7 @@ func TestARowThatDoesNotDecodeFailsOnlyItsPages(t *testing.T) {
 		checkStatusPage(t, target, rec, wantStatus{
 			http.StatusInternalServerError, "Something went wrong",
 			"The dashboard could not read what this page shows. The server log has the details.",
-			[]string{"primary " + target + " Try again", "quiet / Back to the overview"},
+			[]string{"primary  Try again", "quiet / Back to the overview"},
 			true,
 		}, schema)
 	}
@@ -152,7 +152,7 @@ type wantStatus struct {
 	code    int
 	title   string
 	text    string
-	actions []string // each link's look, address, and label, the main one first
+	actions []string // each link's look, address (empty for the page's own), and label, the main one first
 	retry   bool     // it tries again, with the script
 }
 
@@ -173,7 +173,7 @@ func checkStatusPage(t *testing.T, what string, rec *httptest.ResponseRecorder, 
 			what, rec.Code, actions, w.code, w.title, w.text, w.actions, w.retry, page)
 	}
 
-	for _, detail := range []string{"taskmill:", "127.0.0.1", "dial tcp", "refused", "failed to connect", "user=", "SQLSTATE", "workers_gone", schema} {
+	for _, detail := range []string{"taskmill:", "127.0.0.1", "dial tcp", "connection refused", "failed to connect", "user=", "SQLSTATE", "workers_gone", schema} {
 		if strings.Contains(page, detail) {
 			t.Errorf("%s: the page shows %q, a detail of the error\n%s", what, detail, page)
 		}

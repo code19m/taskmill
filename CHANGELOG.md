@@ -7,6 +7,52 @@ All notable changes to taskmill are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `ui.Config.Embedded` fits the dashboard into the page of another
+  application, which has a logo and a theme switch of its own: it leaves
+  out the dashboard's. The tabs and the Live button stay, in one row on a
+  phone. The `taskmill-ui` command reads it from `TASKMILL_UI_EMBEDDED`.
+- `ui.Config.BeforeAction` is a function of the application that runs
+  before every action of the dashboard. It gets the action as a
+  `ui.Action`, its name and what it is on, so it can write it to an audit
+  log first, or refuse it with `ui.Refuse`: the reader then sees the
+  application's message in the dialog that asked. A refusal by a middleware
+  in front of the dashboard showed only that no answer came. If the
+  function fails, the action does not run, and only the log has the error.
+- The requests that an open page of the dashboard sends by itself say so:
+  their header `X-Taskmill-Live` is `update` or `session`. So a login that
+  ends an idle session can
+  [leave them out](docs/production/security.md#protect-the-dashboard). Until
+  now it could not tell them from what the reader does, and an open
+  dashboard kept its session open.
+- [The Live button](docs/reference/dashboard-pages.md#the-live-button) lists
+  the states of the button, and how a page around the dashboard reads them.
+  They, the parameter `theme`, and `TaskmillTheme.set`, which changes the
+  theme while the frame is open, are now part of what
+  [does not change](docs/reference/compatibility.md#what-never-changes-within-a-major-version).
+
+### Changed
+
+- A bulk action that is sent without a filter gets the page "Choose filters
+  first", as the page that asks before it does, and no longer one that says
+  "Invalid request".
+- [How the dashboard is built](docs/design/dashboard.md) is a page of its
+  own.
+
+### Fixed
+
+- The dashboard says "Signed out" also on a page that does not update
+  itself, such as one whose live updates are paused, within about a minute
+  after the session ended. Only the reader's next click found out, so an
+  application around the dashboard could not sign in again before that
+  click. Now such a page asks once a minute, while its tab is visible, and
+  the dashboard answers without a read of the database.
+- A theme that was chosen after the dashboard opened with `?theme=` in its
+  address stays when the page loads anew, as after a deploy. The address
+  brought its own theme back. Now the browser stores the theme of the
+  address, and the page takes it out of the address.
+
 ## [0.18.1] - 2026-11-27
 
 ### Changed
