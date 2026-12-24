@@ -7,6 +7,8 @@ All notable changes to taskmill are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-24
+
 ### Added
 
 - `ui.Config.Embedded` fits the dashboard into the page of another
@@ -2750,7 +2752,8 @@ Initial release.
   key, and the `taskmilltest` package, helpers to test your code against a
   real PostgreSQL.
 
-[Unreleased]: https://github.com/code19m/taskmill/compare/v0.18.1...HEAD
+[Unreleased]: https://github.com/code19m/taskmill/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/code19m/taskmill/compare/v0.18.1...v0.19.0
 [0.18.1]: https://github.com/code19m/taskmill/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/code19m/taskmill/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/code19m/taskmill/compare/v0.16.1...v0.17.0

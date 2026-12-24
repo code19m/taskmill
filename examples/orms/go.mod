@@ -2,7 +2,7 @@ module github.com/code19m/taskmill/examples/orms
 
 go 1.26.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	entgo.io/ent v0.14.6

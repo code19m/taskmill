@@ -10,6 +10,8 @@ steps before and after the tag are manual.
 
 1. **Check the pinned versions that Dependabot does not update.**
    - The tools at the top of the Makefile.
+   - The newest Go, in the `toolchain` lines of the go.mod files. The checks
+     run with it, and the newest tools can need it.
    - The base image in `.goreleaser.yaml`. This command shows its current
      digest:
 
