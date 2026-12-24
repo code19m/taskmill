@@ -16,13 +16,15 @@
 // Or protect it with [Config.BasicAuth], for example when the command
 // github.com/code19m/taskmill/cmd/taskmill-ui serves it as a dashboard of
 // its own. Another web application can show it in a frame once its origin is
-// listed in [Config.FrameAncestors].
+// listed in [Config.FrameAncestors], and [Config.Embedded] fits it into that
+// application's page.
 //
 // Every action is a POST request, and a GET request never changes anything,
 // so an application in front of the dashboard can allow or log the actions
-// by their method. Actions are protected against cross-site request forgery
-// with [http.CrossOriginProtection], and [Config.ReadOnly] disables them
-// entirely.
+// by their method. [Config.BeforeAction] gets each action before it runs,
+// and can refuse it with a message for the reader. Actions are protected
+// against cross-site request forgery with [http.CrossOriginProtection], and
+// [Config.ReadOnly] disables them entirely.
 //
 // The dashboard is rendered on the server with the standard library. Its
 // scripts, served with it, keep pages live, show another page or the
@@ -43,6 +45,8 @@
 package ui
 
 import (
+	"cmp"
+	"context"
 	"embed"
 	"fmt"
 	"html/template"
@@ -95,6 +99,28 @@ type Config struct {
 	// framed, which protects it from clickjacking.
 	FrameAncestors []string
 
+	// Embedded leaves the logo and the theme switch out of the header, for a
+	// dashboard in the page of another application, which has its own. The
+	// tabs and the Live button stay. The application then chooses the theme,
+	// with the "theme" parameter of the frame's address: "light", "dark", or
+	// "system".
+	Embedded bool
+
+	// BeforeAction, if set, runs before every action, and an error that it
+	// returns keeps the action from running. The error of [Refuse] refuses
+	// the action, and the reader sees its message. Any other error means that
+	// the hook itself failed, such as one that could not write to an audit
+	// log: the dashboard logs the error, and the reader sees only that the
+	// action did not run.
+	//
+	// ctx is the context of the request, with the values that the
+	// application's login put there, and ends with the request's time. The
+	// hook runs once the dashboard has refused what it refuses by itself,
+	// such as a request from another site. An action that the hook lets run
+	// can still fail, such as one on a task that is gone. The hook must be
+	// safe for concurrent use. Default: none; every action runs.
+	BeforeAction func(ctx context.Context, a Action) error
+
 	// Logger receives every action taken, and the errors that the dashboard
 	// shows as a server error. Default: logs are discarded.
 	Logger *slog.Logger
@@ -112,6 +138,45 @@ type BasicAuth struct {
 	// Password is the user's password. Required.
 	Password string
 }
+
+// Action is an action that a reader of the dashboard asks for, as
+// [Config.BeforeAction] gets it. Its name says which other field holds what
+// the action is on. That value comes from the reader's request, and is
+// checked only when the action runs, after the hook.
+type Action struct {
+	// Name is the action's name, as the log has it: "retry task", "cancel
+	// task", or "delete task" on TaskID; "retry tasks", "cancel tasks", or
+	// "delete tasks" on Filter; "pause queue" or "resume queue" on Queue; and
+	// "pause schedule", "resume schedule", or "run schedule" on Schedule.
+	Name string
+
+	// TaskID is the ID of the task that the action is on.
+	TaskID int64
+
+	// Filter selects the tasks that the action is on. The hook must not
+	// change its slices. An action on very many tasks runs in steps: the
+	// reader asks for each step, and each is an action with the same filter.
+	Filter taskmill.TaskFilter
+
+	// Queue is the name of the queue that the action is on.
+	Queue string
+
+	// Schedule is the name of the schedule that the action is on.
+	Schedule string
+}
+
+// Refuse returns the error with which [Config.BeforeAction] refuses an
+// action. The dashboard shows message to the reader who asked for the
+// action, as plain text. An empty message says only that the application
+// refused the action.
+func Refuse(message string) error {
+	return &refusedError{cmp.Or(message, "The application refused this action.")}
+}
+
+// refusedError is the error of [Refuse], with its message for the reader.
+type refusedError struct{ message string }
+
+func (e *refusedError) Error() string { return "action refused: " + e.message }
 
 // New returns the dashboard for client. cfg may be nil. It returns an
 // error that wraps [taskmill.ErrInvalidArgument] if client is nil, if
@@ -141,10 +206,12 @@ func New(client *taskmill.Client, cfg *Config) (http.Handler, error) {
 	}
 
 	s := &server{
-		client:   client,
-		prefix:   strings.TrimRight(cfg.Prefix, "/"),
-		readOnly: cfg.ReadOnly,
-		logger:   cfg.Logger,
+		client:       client,
+		prefix:       strings.TrimRight(cfg.Prefix, "/"),
+		readOnly:     cfg.ReadOnly,
+		embedded:     cfg.Embedded,
+		beforeAction: cfg.BeforeAction,
+		logger:       cfg.Logger,
 	}
 	s.statics = loadStatic()
 	if s.logger == nil {
@@ -171,7 +238,7 @@ func New(client *taskmill.Client, cfg *Config) (http.Handler, error) {
 	mux.HandleFunc("POST /schedules/{action}", s.scheduleAction)
 	mux.HandleFunc("GET /", s.notFound)
 
-	var h http.Handler = mux
+	h := answerSession(mux)
 	if s.prefix != "" {
 		h = underPrefix(s.prefix, h)
 	}
@@ -214,14 +281,16 @@ func checkConfig(client *taskmill.Client, cfg *Config) (ancestors string, err er
 }
 
 type server struct {
-	client   *taskmill.Client
-	pages    *template.Template
-	prefix   string
-	readOnly bool
-	logger   *slog.Logger
-	statics  statics
-	choices  choiceCache
-	charts   activityCache
+	client       *taskmill.Client
+	pages        *template.Template
+	prefix       string
+	readOnly     bool
+	embedded     bool
+	beforeAction func(context.Context, Action) error // nil for none
+	logger       *slog.Logger
+	statics      statics
+	choices      choiceCache
+	charts       activityCache
 }
 
 // page is what every template receives.
@@ -231,6 +300,7 @@ type page struct {
 	Static   bool   // the page does not update itself
 	Retry    bool   // a status page of a cause that may pass: the script tries its address again
 	ReadOnly bool
+	Embedded bool // the header has no logo and no theme switch
 	Notice   string
 	Dead     taskmill.TaskCount // dead tasks, for the navigation; zero if unknown
 	Now      time.Time          // when the page was rendered: its relative times count from here

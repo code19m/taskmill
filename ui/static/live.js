@@ -1,16 +1,17 @@
 // Every few seconds the page fetches itself and updates in place, unless
 // the reader is busy with it. The Live button says whether the page is
 // live, paused, out of date, or signed out; its dot pulses while updates
-// run. While the server fails, the page on screen stays. A page that says
-// the server failed is live too: it says when it tries again, and gives
-// way to the page once the server answers.
+// run. While they do not, the page still asks once a minute whether the
+// session has ended. While the server fails, the page on screen stays. A
+// page that says the server failed is live too: it says when it tries
+// again, and gives way to the page once the server answers.
 //
 // A live update shows its page through apply and render, in navigation.js,
 // which imports this module back: a page that shows starts its updates, and
 // says whether it is live. They call each other only once every module has
 // loaded.
 
-import { assets, assetsOf, inflight, load, on } from "./core.js";
+import { assets, assetsOf, inflight, lastAsked, load, on } from "./core.js";
 import { dialog, submitting } from "./dialog.js";
 import { apply, entry, render, shownETag } from "./navigation.js";
 import { count, serverNow } from "./times.js";
@@ -18,6 +19,7 @@ import { describe, described, tipFor } from "./tips.js";
 
 const REFRESH_MS = 5000; // between live updates
 const MAX_WAIT_MS = 60000; // the longest wait between failed updates: 5, 10, 20, 40, then 60 seconds
+const SESSION_MS = 60000; // after the last request, a page that does not update itself asks for the session
 const LIVE_KEY = "taskmill-live";
 
 // local remembers a setting on this device, where the browser allows it.
@@ -50,12 +52,16 @@ let beat = 0; // the timer of the next second: see tick
 export const livePage = () => document.getElementById("main")?.hasAttribute("data-live") ?? false;
 const retrying = () => document.getElementById("main")?.dataset.live === "retry";
 
+// updating reports whether the page updates itself: it is one that does, the
+// reader did not pause it, and its updates do not wait for the reader.
+const updating = () => live && !waiting && livePage();
+
 export function showLiveStatus() {
   if (!toggle) return;
-  let state = live ? liveStatus : "paused";
+  let state = live || liveStatus === "signed-out" ? liveStatus : "paused";
   if (state === "stale" && navigator.onLine === false) state = "offline";
   toggle.dataset.state = state;
-  toggle.classList.toggle("running", state === "live" && !waiting && livePage());
+  toggle.classList.toggle("running", state === "live" && updating());
   toggle.setAttribute("aria-pressed", String(live));
   toggle.querySelector(".live-label").textContent = LABELS[state];
   const since = new Date(lastUpdate).toLocaleTimeString();
@@ -81,7 +87,7 @@ function showRetry() {
   const said = document.querySelector("[data-retry]");
   if (!said) return;
   const s = Math.ceil((due - Date.now()) / 1000);
-  said.textContent = !live ? "Live updates are paused" : liveStatus === "signed-out" ? ""
+  said.textContent = liveStatus === "signed-out" ? "" : !live ? "Live updates are paused"
     : s > 0 ? `Trying again in ${s}s` : "Trying again…";
 }
 
@@ -148,14 +154,14 @@ async function update() {
 
   const started = Date.now();
   showRetry();
-  const result = await load(location.href, shownETag);
+  const result = await load(location.href, { asks: "update", etag: shownETag });
+  if (result.kind === "signed-out") {
+    signOut();
+    return;
+  }
   if (!live) return; // the reader paused
   if (result.kind === "aborted") { // another page took over: it plans the next update, or this does
     if (!timer) schedule(REFRESH_MS);
-    return;
-  }
-  if (result.kind === "signed-out") {
-    signOut();
     return;
   }
   if (result.kind !== "page" && result.kind !== "same") {
@@ -186,6 +192,15 @@ async function update() {
   succeeded(Date.now() - started);
 }
 
+// checkSession asks whether the session has ended, on a page that does not
+// update itself, once the script has asked for nothing for a while. So the
+// page says it before the reader's next click finds out. The dashboard reads
+// nothing to answer. If no answer comes, the page asks again after as long.
+async function checkSession(wait = SESSION_MS) {
+  if (document.hidden || updating() || liveStatus === "signed-out" || inflight || Date.now() - lastAsked < wait) return;
+  if ((await load(location.href, { asks: "session" })).kind === "signed-out") signOut();
+}
+
 // tick counts at each second: one timer, which rests in a hidden tab. A
 // text that changes ends a selection in it, so the times wait for one.
 function tick() {
@@ -194,6 +209,7 @@ function tick() {
   if (document.hidden || Number.isNaN(now)) return;
   if (window.getSelection()?.isCollapsed !== false) count(document.getElementById("main"));
   showRetry();
+  checkSession();
   beat = setTimeout(tick, 1000 - (now % 1000));
 }
 
@@ -239,6 +255,7 @@ export function listen() {
   window.addEventListener("online", () => {
     failures = 0;
     schedule(0);
+    checkSession(0);
   });
   window.addEventListener("offline", showLiveStatus);
 }

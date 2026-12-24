@@ -33,7 +33,7 @@ func TestLoadConfig(t *testing.T) {
 	}
 
 	c, err := loadConfig(env(map[string]string{"TASKMILL_DATABASE_URL": "postgres://db"}))
-	if err != nil || c.addr != "localhost:8080" || c.auth != nil || c.readOnly || c.prefix != "" || len(c.frameAncestors) != 0 {
+	if err != nil || c.addr != "localhost:8080" || c.auth != nil || c.readOnly || c.embedded || c.prefix != "" || len(c.frameAncestors) != 0 {
 		t.Fatalf("defaults: got %+v, %v", c, err)
 	}
 
@@ -50,8 +50,10 @@ func TestLoadConfig(t *testing.T) {
 		t.Fatalf("frame ancestors: got %q, want %q", c.frameAncestors, want)
 	}
 
-	if _, err := loadConfig(env(map[string]string{"TASKMILL_DATABASE_URL": "postgres://db", "TASKMILL_UI_READ_ONLY": "maybe"})); err == nil {
-		t.Error("TASKMILL_UI_READ_ONLY=maybe was accepted")
+	for _, name := range []string{"TASKMILL_UI_READ_ONLY", "TASKMILL_UI_EMBEDDED"} {
+		if _, err := loadConfig(env(map[string]string{"TASKMILL_DATABASE_URL": "postgres://db", name: "maybe"})); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s=maybe: got %v, want an error that names the variable", name, err)
+		}
 	}
 }
 
@@ -71,6 +73,7 @@ func TestHandlerServesItsSettings(t *testing.T) {
 		"TASKMILL_DATABASE_URL":       "postgres://db",
 		"TASKMILL_UI_PREFIX":          "/admin/jobs",
 		"TASKMILL_UI_FRAME_ANCESTORS": "https://admin.example.com",
+		"TASKMILL_UI_EMBEDDED":        "true",
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -89,6 +92,9 @@ func TestHandlerServesItsSettings(t *testing.T) {
 	}
 	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "frame-ancestors https://admin.example.com") {
 		t.Fatalf("content security policy %q does not let the admin app frame the dashboard", csp)
+	}
+	if strings.Contains(string(body), `class="logo"`) {
+		t.Error("the page of an embedded dashboard has the logo")
 	}
 
 	rec = httptest.NewRecorder()

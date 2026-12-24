@@ -15,7 +15,7 @@ tasks. This page shows how to run it, how to protect it, and what it can do.
 |---|---|---|
 | Your app has a Go HTTP server (most apps) | Mount `ui.New` in your app | It runs the same taskmill version as your schema, uses your login, and needs nothing new to deploy |
 | Your Go app serves no HTTP, such as a process that only runs workers, or your admin app is in another language | The `taskmill-ui` command, or its container image | It runs on its own, and you set it up with environment variables |
-| An admin panel must show the dashboard inside its own page | Either of the above, in an `<iframe>` | You list the panel's origin in `FrameAncestors` |
+| An admin panel must show the dashboard inside its own page | Either of the above, in an `<iframe>` | [Two settings](#show-it-inside-another-app) let the panel frame it, and fit it in |
 | You have several services | Mount it in each service, and let one admin app forward a path to each | See [One dashboard for many services](../recipes/one-dashboard-for-many-services.md) |
 
 Mount it in your app unless you have a reason not to.
@@ -99,7 +99,9 @@ Each setting means the same in both ways of running it:
 | Let people look, but not change anything | `ReadOnly: true` | `TASKMILL_UI_READ_ONLY=true` |
 | Put it under a path that a proxy forwards, such as `/admin/tasks` | `Prefix` | `TASKMILL_UI_PREFIX` |
 | Show it in another site's frame | `FrameAncestors` | `TASKMILL_UI_FRAME_ANCESTORS` |
+| Leave its logo and its theme switch to the page around it | `Embedded: true` | `TASKMILL_UI_EMBEDDED=true` |
 | Log who did what | `Logger` | Logs go to standard error. With one shared login, they can't say who |
+| Refuse some actions, or record each one before it runs | `BeforeAction` | Not possible: mount it in your app |
 
 - **Use HTTPS with a password.** *Basic authentication* is a username and
   password that the browser asks for. It sends the password with every
@@ -113,25 +115,47 @@ Each setting means the same in both ways of running it:
 - **Forms are protected** against cross-site request forgery: another site
   can't make a signed-in browser click a button for it.
 
+`BeforeAction` is your own function. It runs before every action, and an
+error that it returns stops the action:
+
+```go
+BeforeAction: func(ctx context.Context, a ui.Action) error {
+    if strings.HasPrefix(a.Name, "delete") && !onCall(ctx) {
+        return ui.Refuse("Only the engineer on call can delete tasks.")
+    }
+    return writeAudit(ctx, a)
+},
+```
+
+The person sees the message of `ui.Refuse` in the dialog that asked. Any
+other error, such as one of the audit log, goes to `Logger`, and the person
+sees only that the action did not run. `ctx` has what your login put there,
+such as the user, and [`ui.Action`](https://pkg.go.dev/github.com/code19m/taskmill/ui#Action)
+lists the actions. Don't refuse an action in a middleware in front of the
+dashboard: the person then sees that no answer came, and not why.
+
 ## Show it inside another app
 
 Browsers refuse to show the dashboard in a frame. This protects it from
-*clickjacking*: a site that hides it under its own buttons. To allow a
-frame, list the origins of the pages that may show it:
+*clickjacking*: a site that hides it under its own buttons. Two settings
+put it into a page of yours:
 
 ```go
-dashboard, err := ui.New(client, &ui.Config{
-    Prefix:         "/taskmill",
-    FrameAncestors: []string{"https://admin.example.com"}, // or "'self'" for your own pages
-})
+FrameAncestors: []string{"'self'"}, // who may frame it: your own pages, or an origin such as "https://admin.example.com"
+Embedded:       true,               // no logo and no theme switch; the tabs and the Live button stay
 ```
 
-To match your app's theme, add `?theme=light`, `?theme=dark`, or
-`?theme=system` to the frame's address, such as
-`https://shop.example.com/taskmill/?theme=dark`. The browser remembers the
-theme for the pages that the reader opens next. Some browsers block storage
-in a frame of another site: there, only the page with the parameter has the
-theme, and the next pages follow the device.
+- **Name the theme in the frame's address,** with `?theme=light`,
+  `?theme=dark`, or `?theme=system`, such as `/taskmill/?theme=dark`. The
+  browser remembers it for the next pages. Some browsers block storage in a
+  frame of another site: there, a page that the browser loads later follows
+  the device.
+- **Change the theme while the frame is open** from a page of the same
+  origin, with `frame.contentWindow.TaskmillTheme.set("light")`.
+- **Sign in again when the session ends.** The dashboard's Live button says
+  "Signed out" then, also while its updates are paused, and a page of the
+  same origin can watch it: [The Live button](../reference/dashboard-pages.md#the-live-button)
+  shows how.
 
 ## What people can do in it
 

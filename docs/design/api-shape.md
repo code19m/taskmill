@@ -11,6 +11,7 @@ rejected, and when we look at a point again.
 | `PgxQuerier` and `SQLQuerier` | Each has only the two methods that taskmill calls |
 | The JSON form of the result types | No result type has JSON tags |
 | `ui.New` | It returns `http.Handler` |
+| `ui.Config.BeforeAction` | It gets the action as a value, and returns an error |
 | A nil or short result of a batch | A task without a result fails |
 | `Middleware`, `AttemptError`, the two `Counts`, `GroupParams` | The names stay as they are |
 | `TaskInfo.FinishedAt` | A task's finish has one name |
@@ -61,6 +62,24 @@ client's pool. So it needs no method, such as `Close`. Callers wrap the
 result, as in `dashboard = requireAdmin(dashboard)`, and that line stops
 building if `New` returns a concrete type. The standard library returns
 `http.Handler` from its helpers of this kind too.
+
+## `BeforeAction` gets an action, not a request
+
+`ui.Config.BeforeAction` is a `func(context.Context, ui.Action) error`. A
+middleware in front of the dashboard can refuse an action too, but its
+answer is not a page of the dashboard. So the reader cannot see why. The
+hook runs inside, once the dashboard has read the request.
+
+- **`Action` is a value that names the action as the log does,** with its
+  target: a task's ID, a filter, or a name. With the `*http.Request`, every
+  application would read these out of the dashboard's addresses itself. What
+  the application knows of the reader, its login has put into the context.
+- **Only the text of `ui.Refuse` reaches the reader.** Any other error is a
+  failure of the hook, and its text can hold a query or an address of the
+  database. So the log has that error, and the page says only that the
+  action did not run.
+- **A hook that fails stops the action.** A reader can send an action
+  again. An audit log cannot get back an action that it missed.
 
 ## A task without a result fails
 
@@ -171,6 +190,8 @@ with no field would be an option for a need that nobody has.
 | No tags, and still decode the stored entries into `AttemptError` | It works, because `encoding/json` matches keys without regard to case. But the storage format would rest on a rule that nobody sees in the code |
 | `ui.New` returns a concrete type | It pays now, with code that stops building, for a need that is a guess. And `ui.Handler`, the natural name of that type, was the name of an earlier constructor |
 | "Nil means that all succeeded" | Its mistake is silent: see the table above |
+| Show the text of any error that `BeforeAction` returns | It is shorter to write. But an error that the application forgot to wrap would show the reader what only the log may have |
+| A type for each action of the dashboard, behind an interface | Eleven types would say what one struct says: a name, and a target |
 | Rename `GroupParams` to `GroupsParams`, or add that name as an alias | The rename is allowed until v1.0.0 is tagged, and breaks the build of every caller of `Client.Groups` for a gain that no user feels. The alias gives one thing two names until v2 |
 | The range of times beside the filter, in each params type | Each new way to select tasks would go into three types, and a count would say what an action changes only if the caller copied five fields |
 | `outbox.Outbox.Store`, which returned only an error | The one method on the caller's transaction without `Tx`. And the producer could not learn the ID that consumers deduplicate by |
@@ -197,6 +218,7 @@ Only when this happens:
 | The querier interfaces | taskmill needs another method of the caller's transaction, such as a batch | A new optional interface, never a method on these two |
 | The JSON form | taskmill itself sends results to another program, such as a JSON API of the dashboard | Types of its own for that API, with tags. The result types still get none |
 | `ui.New` | The dashboard owns something that the caller must close | A second constructor that returns a concrete type. `New` stays, and calls it |
+| `ui.Config.BeforeAction` | Applications need to know more of an action than its name and its target | A new field of `ui.Action`, which any minor release may add |
 | A missing result | Users make this mistake often | An error code of its own for it, which any minor release may add. The rule stays for all of v1 |
 | `outbox.New` | The outbox needs a setting that neither a message nor a relay can hold | A second constructor that takes a config. `New` stays, and calls it |
 | The names | v2 | Rename them together |

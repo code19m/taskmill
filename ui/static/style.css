@@ -351,6 +351,11 @@ button, input { font-weight: inherit; } /* not the browser's 400 */
   .appbar-inner:has(.live:is([data-state="stale"], [data-state="offline"], [data-state="signed-out"])) .logo span { display: none; }
   .nav { order: 3; flex-basis: 100%; justify-content: space-between; margin: 0 -8px; padding-bottom: 8px; }
   .nav-item { padding: 6px 8px; font-size: var(--text-sm); }
+  /* In the page of another app, without a logo, one row: the menu, then the
+     Live button. Its dot and the first word stand above the page's edges. */
+  .nav:first-child { order: 0; flex-basis: 0; gap: 0; margin-left: -5px; padding: 8px 0; }
+  .nav:first-child .nav-item { padding: 6px 5px; }
+  .nav:first-child + .appbar-tools { margin-right: -13px; }
 }
 
 /* ---------- controls ---------- */

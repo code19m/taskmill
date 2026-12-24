@@ -20,6 +20,7 @@ counts as not set.
 | `TASKMILL_UI_READ_ONLY` | `false` | `true`, `false`, `1`, `0`, and the other values that Go's `strconv.ParseBool` accepts | `true` hides and refuses every action |
 | `TASKMILL_UI_PREFIX` | None: the root | A path that starts with `/` | Sets the path that the dashboard is served at, such as `/admin/tasks`, when a proxy forwards that path unchanged |
 | `TASKMILL_UI_FRAME_ANCESTORS` | None: no page can frame the dashboard | Origins, separated by commas or white space | Lists the origins of the pages that may show the dashboard in a frame, such as `https://admin.example.com` |
+| `TASKMILL_UI_EMBEDDED` | `false` | As for `TASKMILL_UI_READ_ONLY` | `true` leaves the logo and the theme switch out of the header, for a dashboard in a page that has its own |
 | `TASKMILL_UI_LOG_FORMAT` | `text` | `text` or `json` | Sets the format of the log lines on standard error |
 
 The command has no flags and no config file. It sets the fields of
@@ -40,7 +41,7 @@ status 1.
 | The schema is not migrated, or is older than this version of `taskmill-ui` | Let your app run `Migrate`: the command never migrates. Then start it again |
 | `TASKMILL_SCHEMA` does not match the pattern | Fix the name |
 | The connection's `default_transaction_isolation` is not `read committed` | Remove that setting from the URL or the role |
-| `TASKMILL_UI_READ_ONLY` is not a boolean | Use `true` or `false` |
+| `TASKMILL_UI_READ_ONLY` or `TASKMILL_UI_EMBEDDED` is not a boolean | Use `true` or `false` |
 | `TASKMILL_UI_LOG_FORMAT` is not `text` or `json` | Use one of the two. This error is logged as text |
 | `TASKMILL_UI_PREFIX` does not start with `/` | Start it with `/` |
 | An entry of `TASKMILL_UI_FRAME_ANCESTORS` holds a semicolon | Remove it: an entry is one origin |
@@ -110,24 +111,26 @@ queue `emails`, and `POST /queues/pause?name=emails` pauses that queue.
   `2026-01-31T19:05:30+05:00`. A time without a zone, such as
   `2026-01-31T14:05`, is in UTC. The dashboard's own links use `Z`.
 - **`theme` works on every page:** `?theme=light`, `dark`, or `system`. The
-  browser remembers the choice. Where it blocks storage, as some browsers
-  do in a frame of another site, the choice holds for that page only.
+  browser remembers the choice, and the page takes it out of its address.
+  Where the browser blocks storage, as some do in a frame of another site,
+  the choice holds for that page only.
 - **The dashboard sets some parameters itself,** in the redirect after an
   action: `done`, `count`, `skipped`, `conflicts`, and the `cursor` of a
   bulk action. Don't write them.
 
 | Status | When |
 |---|---|
+| 204 | The page's script asked whether the session has ended, as a page that does not update itself does once a minute. It has not |
 | 303 | An action worked. The redirect leads to a page that says so |
 | 304 | A live update: the page did not change since the copy that the browser shows, but for the relative times, such as "4s ago", that its script keeps counting |
 | 307 | With a prefix: the prefix without its last slash, such as `/admin/tasks`, or a path that is not clean, such as one with a double slash. The redirect leads to the clean path under the prefix |
 | 400 | A filter value is not valid, such as an unknown state. Or the `cursor` is not one that this list made, as in a bookmark from before an upgrade. Or the `limit` is not a number from 1 to 250. Or `since` or `before` is not a time in one of their forms, or `since` is not before `before`. Or a bulk action, or its page, got no filter. Or an action on a queue or a schedule got no valid `name`, or the page that confirms it got no `name` |
 | 401 | The login is missing or wrong, when basic authentication is on |
-| 403 | An action, or the page that confirms it, in read-only mode, or a `POST` from another site |
+| 403 | An action, or the page that confirms it, in read-only mode, or a `POST` from another site. Or an action that your `ui.Config.BeforeAction` refused: the page says "Action refused", with your message |
 | 404 | No such page, task, or schedule, also for a `GET` of an action that does not ask first, such as a resume. With a prefix, also a path that only starts like it, such as `/admin/tasksx` |
 | 405 | A method that the path does not take, such as a `POST` to a page |
 | 409 | The action does not fit, such as a retry of a running task. Or a retry of a canceled task whose dedupe key another task holds: the page names that task |
-| 500 | A read or an action failed for another reason. The page says "Something went wrong", and the log has `dashboard request failed` |
+| 500 | A read or an action failed for another reason: the page says "Something went wrong". Or your `ui.Config.BeforeAction` failed: the page says "The action did not run". The log has `dashboard request failed` for both |
 | 503 | The dashboard cannot connect to the database: the page says "Can’t reach the database", and the log has `dashboard request failed`. Or the database did not answer within the request's 10 seconds, or before an earlier deadline that your app set in the request's context, or a list of tasks read for more than its 5 seconds: the page says "Taking too long". Either has `Retry-After: 5` |
 
 With JavaScript, a page that answers 500 or 503 tries its address again
@@ -146,6 +149,8 @@ lines if you need a record of what was done.
 | `pause queue`, `resume queue` | The queue name | — |
 | `pause schedule`, `resume schedule`, `run schedule` | The schedule name | — |
 | `retry tasks`, `cancel tasks`, `delete tasks` | The filters and the range, as a query string such as `queue=emails&state=dead` | `tasks`: how many tasks it changed. `skipped`: how many it left, because another transaction held them |
+
+Your `ui.Config.BeforeAction` gets the same names, in `ui.Action.Name`.
 
 The line does not say who did it: the command knows one user only. To log
 the person, see

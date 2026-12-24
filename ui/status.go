@@ -66,14 +66,16 @@ func (s *server) taskNotFound(w http.ResponseWriter, r *http.Request, id int64) 
 	})
 }
 
+// tryAgain leads to the address that the page has.
+var tryAgain = link{"", "Try again", "retry"}
+
 // unreachablePage is the status page that the script shows in place of a
 // page that got no answer from the dashboard: the network is down, the
-// dashboard is, or a proxy in front of it answered in its place. Its action
-// leads to the address that the page has then.
+// dashboard is, or a proxy in front of it answered in its place.
 var unreachablePage = page{Title: "Can’t reach the dashboard", Data: statusPage{
 	Glyph:   "offline",
 	Text:    "No answer came from the dashboard. The network may be down, or the dashboard may be restarting.",
-	Actions: []link{{"", "Try again", "retry"}}, Retry: true,
+	Actions: []link{tryAgain}, Retry: true,
 }}
 
 // unreachable returns unreachablePage, which every page holds as a template.
@@ -162,7 +164,7 @@ func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 // the page that the action was sent from.
 func (s *server) failWith(w http.ResponseWriter, r *http.Request, err error, hint, back string) {
 	ctx := r.Context()
-	actions := []link{{r.URL.RequestURI(), "Try again", "retry"}}
+	actions := []link{tryAgain}
 	if r.URL.Path != "/" {
 		actions = append(actions, backTo("/"))
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -89,17 +90,21 @@ type site struct {
 	// held is a static file that the site answers only once it is
 	// released, as a slow network delivers it late.
 	held atomic.Pointer[heldFile]
+	// signedOut has the site answer 401 for the dashboard, as the login of
+	// an application does once the session ended.
+	signedOut atomic.Bool
 
 	mu    sync.Mutex
 	live  []liveRequest // the requests of the script for a page, in the order of their answers
 	files []string      // the paths of the static files that the browser asked for
 }
 
-// liveRequest is a request of the script for a page: a live update, or a
-// page that it shows in place.
+// liveRequest is a request of the script for a page: a live update, a page
+// that it shows in place, or the question whether the session has ended.
 type liveRequest struct {
 	path   string
-	asked  bool // it named the copy that the page shows, by its ETag
+	asks   string // what for, in the script's header: "update", "1", or "session"
+	etag   bool   // it named the copy that the page shows, by its ETag
 	status int
 }
 
@@ -138,34 +143,57 @@ func newSiteWith(t *testing.T, cfg *ui.Config) *site {
 	}
 
 	s := &site{client: client, pool: pool, schema: schema}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/static/") {
-			s.mu.Lock()
-			s.files = append(s.files, r.URL.Path)
-			s.mu.Unlock()
-			if name, _ := s.missing.Load().(string); name != "" && strings.HasSuffix(r.URL.Path, "/"+name) {
-				http.NotFound(w, r)
-				return
-			}
-			if held := s.held.Load(); held != nil && strings.HasSuffix(r.URL.Path, "/"+held.name) {
-				<-held.released
-			}
-		} else if s.old.Load() && r.Header.Get("X-Taskmill-Live") == "" {
+	srv := httptest.NewServer(s.serve(h))
+	t.Cleanup(srv.Close)
+	s.url = srv.URL
+	return s
+}
+
+// serve serves the site, whose dashboard is h.
+func (s *site) serve(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asks := r.Header.Get("X-Taskmill-Live") // only the script sets it
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/static/"):
+			s.serveFile(h, w, r)
+			return
+		case r.URL.Path == "/admin":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, adminPage)
+			return
+		case s.old.Load() && asks == "":
 			serveOld(h, w, r)
 			return
 		}
 
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		h.ServeHTTP(rec, r)
-		if r.Method == http.MethodGet && r.Header.Get("X-Taskmill-Live") != "" {
+		if s.signedOut.Load() {
+			http.Error(rec, "sign in", http.StatusUnauthorized)
+		} else {
+			h.ServeHTTP(rec, r)
+		}
+		if r.Method == http.MethodGet && asks != "" {
 			s.mu.Lock()
-			s.live = append(s.live, liveRequest{r.URL.RequestURI(), r.Header.Get("If-None-Match") != "", rec.status})
+			s.live = append(s.live, liveRequest{r.URL.RequestURI(), asks, r.Header.Get("If-None-Match") != "", rec.status})
 			s.mu.Unlock()
 		}
-	}))
-	t.Cleanup(srv.Close)
-	s.url = srv.URL
-	return s
+	})
+}
+
+// serveFile serves a static file, unless it is missing, or once it is no
+// longer held.
+func (s *site) serveFile(h http.Handler, w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	s.files = append(s.files, r.URL.Path)
+	s.mu.Unlock()
+	if name, _ := s.missing.Load().(string); name != "" && strings.HasSuffix(r.URL.Path, "/"+name) {
+		http.NotFound(w, r)
+		return
+	}
+	if held := s.held.Load(); held != nil && strings.HasSuffix(r.URL.Path, "/"+held.name) {
+		<-held.released
+	}
+	h.ServeHTTP(w, r)
 }
 
 // oldVersion is the version of the static files of the site's pages while
@@ -446,6 +474,12 @@ func (p *page) history(delta int) {
 func (p *page) update() {
 	p.t.Helper()
 	p.run(`dispatchEvent(new Event("online"))`)
+}
+
+// later sets the page's clock forward by a minute.
+func (p *page) later() {
+	p.t.Helper()
+	p.run(`const now = Date.now; Date.now = () => now() + 60000;`)
 }
 
 // js writes v as a JavaScript value.

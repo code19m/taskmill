@@ -69,6 +69,7 @@ Each row is one recipe, in reading order:
 | Size the connection pool | One pool for the worker and its handlers, with its total `Concurrency` plus 5 connections | [Database](../production/database.md#size-the-connection-pool) |
 | Use PgBouncer | A direct connection in `ListenConfig` | [Connection poolers](../production/connection-poolers.md) |
 | Add the dashboard to my app | `ui.New`, behind your own login | [The dashboard](../guides/dashboard.md) |
+| Show the dashboard inside my admin panel | An `<iframe>`, with `FrameAncestors` and `Embedded` | [The dashboard](../guides/dashboard.md#show-it-inside-another-app) |
 | Scale workers with the load | KEDA, on the queue's available plus running tasks | [Autoscaling](../production/autoscaling.md) |
 | Probe workers in Kubernetes | `Worker.Health`, for readiness only | [Kubernetes](../production/kubernetes.md) |
 | Know when something goes wrong | One list of alerts: lag, no maintainer, new dead tasks, halted groups, tasks that keep failing, Error logs | [Monitoring](../production/monitoring.md) |

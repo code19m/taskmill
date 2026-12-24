@@ -156,7 +156,7 @@ type taskListData struct {
 func (s *server) taskList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	first := maps.Clone(q) // the list's first page
-	for _, key := range []string{"cursor", "limit", "done", "count", "skipped", "conflicts"} {
+	for _, key := range []string{"cursor", "limit", "done", "count", "skipped", "conflicts", "theme"} {
 		first.Del(key)
 	}
 
@@ -327,10 +327,10 @@ func shown(limit string) (int, error) {
 // listPath returns the path of the task list with the query q, if it has
 // one.
 func listPath(q url.Values) string {
-	if len(q) == 0 {
-		return "/tasks"
+	if encoded := q.Encode(); encoded != "" {
+		return "/tasks?" + encoded
 	}
-	return "/tasks?" + q.Encode()
+	return "/tasks"
 }
 
 // listOrder is how a task list names its order: the column that orders it,

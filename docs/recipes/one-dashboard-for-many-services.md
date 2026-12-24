@@ -142,6 +142,10 @@ whatever taskmill version the service runs.
   different hosts. The proxy above keeps `Host`. A proxy that replaces it,
   as nginx does by default, gets a 403 for every action when the admin app
   is on plain HTTP. In nginx, set `proxy_set_header Host $host;`.
+- **Refuse an action in the service, not in the admin app.** Set
+  `ui.Config.BeforeAction` there, and the operator sees your message. An
+  answer of the admin app itself shows only as "The session ended" or "No
+  answer came".
 - **Pin `taskmill-ui` to your services' taskmill version.** A newer one
   fails on an older schema with `ErrSchemaOutdated`.
 - **Counts in `Client.Queues` stop at 10,000 per state.**

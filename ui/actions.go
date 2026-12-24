@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
@@ -172,6 +173,23 @@ type bulkData struct {
 	Back    string // the task list of the filters
 }
 
+// bulkSelection reads the selection of a bulk action from the query. It
+// refuses one whose range is not valid, or that has no filter: a bulk action
+// needs one, so that it never acts on every task by mistake.
+func (s *server) bulkSelection(w http.ResponseWriter, r *http.Request) (sel selection, ok bool) {
+	sel, err := selectionOf(r.URL.Query())
+	if err != nil {
+		s.refuse(w, r, http.StatusBadRequest, "Invalid request", reason(err), backTo(listPath(filterQuery(sel.filter))))
+		return sel, false
+	}
+	if !sel.filtered() {
+		s.refuse(w, r, http.StatusBadRequest, "Choose filters first",
+			"A bulk action acts on the tasks that the task list's filters select.", backTo("/tasks"))
+		return sel, false
+	}
+	return sel, true
+}
+
 // bulkPage shows what a bulk action would change, with a button to do it:
 // the confirmation. Without the script it is a page, and with it, the
 // dialog shows it over the task list. It counts the tasks once, and does
@@ -187,14 +205,8 @@ func (s *server) bulkPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sel, err := selectionOf(r.URL.Query())
-	if err != nil {
-		s.refuse(w, r, http.StatusBadRequest, "Invalid request", reason(err), backTo("/tasks?"+filterQuery(sel.filter).Encode()))
-		return
-	}
-	if !sel.filtered() {
-		s.refuse(w, r, http.StatusBadRequest, "Choose filters first",
-			"A bulk action acts on the tasks that the task list's filters select.", link{"/tasks", "Back to the tasks", "back"})
+	sel, ok := s.bulkSelection(w, r)
+	if !ok {
 		return
 	}
 
@@ -452,25 +464,28 @@ func (s *server) taskAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx := r.Context()
-	target := "/tasks/" + strconv.FormatInt(id, 10)
-	var done string
-	switch r.PathValue("action") {
+	verb, target := r.PathValue("action"), "/tasks/"+strconv.FormatInt(id, 10)
+	var do func(context.Context, int64) error
+	switch verb {
 	case "retry":
-		err, done = s.client.Retry(ctx, id), "retry"
+		do = s.client.Retry
 	case "cancel":
-		err, done = s.client.Cancel(ctx, id), "cancel"
+		do = s.client.Cancel
 	case "delete":
 		// The task's page is gone: the action leads to the list of its queue
 		// and state, which the page that asked put in the query.
 		q := r.URL.Query()
-		err, done, target = s.client.Delete(ctx, id), "delete", "/tasks"+query("queue", q.Get("queue"), "state", q.Get("state"))
+		do, target = s.client.Delete, "/tasks"+query("queue", q.Get("queue"), "state", q.Get("state"))
 	default:
 		s.notFound(w, r)
 		return
 	}
 
-	s.finishAction(w, r, err, target, done, done+" task", strconv.FormatInt(id, 10))
+	a := Action{Name: verb + " task", TaskID: id}
+	if s.stopped(w, r, a, target) {
+		return
+	}
+	s.finishAction(w, r, do(r.Context(), id), target, verb, a.Name, strconv.FormatInt(id, 10))
 }
 
 // queueAction pauses or resumes the queue that the query names. A name is
@@ -484,20 +499,24 @@ func (s *server) queueAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var err error
-	var done, action string
-	name := r.URL.Query().Get("name")
-	switch r.PathValue("action") {
+	verb := r.PathValue("action")
+	var do func(context.Context, string) error
+	switch verb {
 	case "pause":
-		err, done, action = s.client.PauseQueue(r.Context(), name), "queue-pause", "pause queue"
+		do = s.client.PauseQueue
 	case "resume":
-		err, done, action = s.client.ResumeQueue(r.Context(), name), "queue-resume", "resume queue"
+		do = s.client.ResumeQueue
 	default:
 		s.notFound(w, r)
 		return
 	}
 
-	s.finishAction(w, r, err, overviewOf(r.URL.Query()), done, action, name)
+	q := r.URL.Query()
+	a, target := Action{Name: verb + " queue", Queue: q.Get("name")}, overviewOf(q)
+	if s.stopped(w, r, a, target) {
+		return
+	}
+	s.finishAction(w, r, do(r.Context(), a.Queue), target, "queue-"+verb, a.Name, a.Queue)
 }
 
 // overviewOf returns the address of the overview of the period that the
@@ -517,22 +536,25 @@ func (s *server) scheduleAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var err error
-	var done, action string
-	name := r.URL.Query().Get("name")
-	switch r.PathValue("action") {
+	verb := r.PathValue("action")
+	var do func(context.Context, string) error
+	switch verb {
 	case "pause":
-		err, done, action = s.client.PauseSchedule(r.Context(), name), "schedule-pause", "pause schedule"
+		do = s.client.PauseSchedule
 	case "resume":
-		err, done, action = s.client.ResumeSchedule(r.Context(), name), "schedule-resume", "resume schedule"
+		do = s.client.ResumeSchedule
 	case "run":
-		err, done, action = s.client.RunSchedule(r.Context(), name), "schedule-run", "run schedule"
+		do = s.client.RunSchedule
 	default:
 		s.notFound(w, r)
 		return
 	}
 
-	s.finishAction(w, r, err, "/schedules", done, action, name)
+	a := Action{Name: verb + " schedule", Schedule: r.URL.Query().Get("name")}
+	if s.stopped(w, r, a, "/schedules") {
+		return
+	}
+	s.finishAction(w, r, do(r.Context(), a.Schedule), "/schedules", "schedule-"+verb, a.Name, a.Schedule)
 }
 
 // finishAction logs an action that succeeded and redirects to target with
@@ -601,9 +623,8 @@ func (s *server) bulkAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sel, err := selectionOf(r.URL.Query())
-	if err != nil {
-		s.refuse(w, r, http.StatusBadRequest, "Invalid request", reason(err), backTo("/tasks?"+filterQuery(sel.filter).Encode()))
+	sel, ok := s.bulkSelection(w, r)
+	if !ok || s.stopped(w, r, Action{Name: name + " tasks", Filter: sel.filter}, listPath(sel.query())) {
 		return
 	}
 
@@ -664,6 +685,39 @@ func (s *server) refuseIfReadOnly(w http.ResponseWriter, r *http.Request) bool {
 		Glyph:   "lock",
 		Text:    "This dashboard shows the tasks, and does not change them.",
 		Actions: []link{{"/", "Back to the overview", "back"}},
+	})
+	return true
+}
+
+// stopped runs the application's hook, if there is one, before the action
+// a, and reports whether it keeps the action from running. Then it has
+// answered the request: with the message of a refusal, or, if the hook
+// failed, only that the action did not run. The error of a hook that failed
+// may hold what the reader must not see, so only the server log has it.
+func (s *server) stopped(w http.ResponseWriter, r *http.Request, a Action, back string) bool {
+	if s.beforeAction == nil {
+		return false
+	}
+
+	ctx := r.Context()
+	err := s.beforeAction(ctx, a)
+	if err == nil {
+		return false
+	}
+
+	if refused, ok := errors.AsType[*refusedError](err); ok {
+		s.refuse(w, r, http.StatusForbidden, "Action refused", refused.message, backTo(back))
+		return true
+	}
+
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return true // the client went away, as in failWith
+	}
+	s.logger.LogAttrs(ctx, slog.LevelWarn, "dashboard request failed",
+		slog.String(logKeyPath, r.URL.Path), slog.Any(logKeyError, fmt.Errorf("BeforeAction: %w", err)))
+	s.status(w, r, http.StatusInternalServerError, "The action did not run", statusPage{
+		Glyph: "alert", Text: "The application checks each action first, and the check failed. The server log has the details.",
+		Actions: []link{backTo(back)}, Retry: true,
 	})
 	return true
 }

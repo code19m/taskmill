@@ -20,7 +20,7 @@
 <header class="appbar">
   <div class="visually-hidden" aria-live="polite" data-announce></div>
   <div class="appbar-inner">
-    <a class="logo" href="{{path "/"}}" aria-label="Taskmill overview">{{template "logo"}}<span>taskmill</span></a>
+    {{if not .Embedded}}<a class="logo" href="{{path "/"}}" aria-label="Taskmill overview">{{template "logo"}}<span>taskmill</span></a>{{end}}
     <nav class="nav" aria-label="Sections" data-live-part="nav">
       <a class="nav-item" href="{{path "/"}}"{{if eq .Nav "overview"}} aria-current="page"{{end}}>{{template "icon-overview"}}<span>Overview</span></a>
       <a class="nav-item" href="{{path "/tasks"}}"{{if eq .Nav "tasks"}} aria-current="page"{{end}}>{{template "icon-tasks"}}<span>Tasks</span></a>
@@ -33,11 +33,11 @@
       <button type="button" class="btn quiet live js-only" data-live-toggle aria-pressed="true" title="Pause live updates">
         <span class="live-dot" aria-hidden="true"></span><span class="live-label">Live</span>
       </button>
-      <div class="seg theme-seg js-only" role="group" aria-label="Theme">
+      {{if not .Embedded}}<div class="seg theme-seg js-only" role="group" aria-label="Theme">
         <button type="button" data-theme-option="system" title="System" aria-label="System theme">{{template "icon-device"}}</button>
         <button type="button" data-theme-option="light" title="Light" aria-label="Light theme">{{template "icon-sun"}}</button>
         <button type="button" data-theme-option="dark" title="Dark" aria-label="Dark theme">{{template "icon-moon"}}</button>
-      </div>
+      </div>{{end}}
     </div>
   </div>
 </header>

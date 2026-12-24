@@ -23,11 +23,17 @@ const (
 	gzipMin        = 1024             // smallest response worth compressing
 )
 
-// liveHeader marks the requests of the page's script: its live updates, the
-// pages that it shows in place, and the actions that it sends. They are never
+// liveHeader marks the requests of the page's script. They are never
 // answered with a login prompt: the page shows that the session ended, or the
-// browser loads the page and asks then.
-const liveHeader = "X-Taskmill-Live"
+// browser loads the page and asks then. The value is "update" for a live
+// update, and liveSession for the question that answerSession answers: the
+// page sends both by itself, so an application whose login ends an idle
+// session can leave them out. It is "1" for what the reader asks for: a page
+// that the script shows in place, a search in a filter, or an action.
+const (
+	liveHeader  = "X-Taskmill-Live"
+	liveSession = "session"
+)
 
 // underPrefix serves h for the paths under prefix, with the prefix stripped,
 // as http.StripPrefix does, and answers itself the requests that h would send
@@ -62,6 +68,20 @@ func underPrefix(prefix string, h http.Handler) http.Handler {
 		}
 
 		strip.ServeHTTP(w, r)
+	})
+}
+
+// answerSession answers the script when it asks whether the session has
+// ended, as it does once a minute on a page that does not update itself, such
+// as one whose updates are paused. A request that gets here has passed the
+// login, so the answer is 204 No Content, and reads nothing.
+func answerSession(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.Header.Get(liveHeader) == liveSession {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -142,6 +162,7 @@ func getGzip(w io.Writer) *gzip.Writer {
 // the client accepts it: live updates fetch the page every few seconds.
 func (s *server) render(w http.ResponseWriter, r *http.Request, code int, name string, p page) {
 	p.ReadOnly = s.readOnly
+	p.Embedded = s.embedded
 	p.Notice = notice(r.URL.Query())
 	p.Now = time.Now()
 	buf := getBuffer()

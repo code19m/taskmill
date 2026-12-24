@@ -95,7 +95,7 @@ your judgment:
 - **See it with data:** the [shop example](examples/shop/README.md) runs
   the dashboard on a shop that places an order every second, with failures,
   schedules, and FIFO groups.
-- **Keep to its design:** [How the dashboard is built](docs/design/README.md#how-the-dashboard-is-built)
+- **Keep to its design:** [How the dashboard is built](docs/design/dashboard.md)
   says what its pages and its scripts may use, and the top of
   [style.css](ui/static/style.css) says how it looks.
 - **Test the script in a browser:** the script is native ES modules in

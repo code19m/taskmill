@@ -17,7 +17,7 @@ return an error that wraps
 | A worker's queues, lease, polling, shutdown, middleware, schedules, and notifications | [`WorkerConfig`](https://pkg.go.dev/github.com/code19m/taskmill#WorkerConfig) | `NewWorker` |
 | How many tasks of a queue one process runs | [`QueueOptions`](https://pkg.go.dev/github.com/code19m/taskmill#QueueOptions) | `WorkerConfig.Queues` |
 | A recurring task | [`Schedule`](https://pkg.go.dev/github.com/code19m/taskmill#Schedule) | `WorkerConfig.Schedules` |
-| The dashboard's path, login, and frames | [`ui.Config`](https://pkg.go.dev/github.com/code19m/taskmill/ui#Config), [`ui.BasicAuth`](https://pkg.go.dev/github.com/code19m/taskmill/ui#BasicAuth) | `ui.New` |
+| The dashboard's path, login, and frames, and your own check of each action | [`ui.Config`](https://pkg.go.dev/github.com/code19m/taskmill/ui#Config), [`ui.BasicAuth`](https://pkg.go.dev/github.com/code19m/taskmill/ui#BasicAuth) | `ui.New` |
 | A relay's batch size and timeout | [`outbox.RelayOptions`](https://pkg.go.dev/github.com/code19m/taskmill/outbox#RelayOptions) | `Outbox.AddRelay` |
 | The providers and the propagator of OpenTelemetry | [`otel.Config`](https://pkg.go.dev/github.com/code19m/taskmill/otel#Config) | `otel.New` |
 

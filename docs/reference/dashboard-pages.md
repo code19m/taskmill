@@ -4,6 +4,38 @@ This page says what each part of the dashboard's pages shows. To run the
 dashboard, protect it, and act on tasks in it, read
 [The dashboard](../guides/dashboard.md).
 
+## The Live button
+
+The button at the top right says whether the page is up to date. On a
+narrow screen, a page that is live or paused shows only its dot.
+
+| It says | `data-state` | What it means | A click |
+|---|---|---|---|
+| **Live** | `live` | The page updates itself every few seconds, and the dot pulses. The dot rests while you work with the page, which then waits, and on a page that asks before an action | Pauses the updates, in this browser |
+| **Paused** | `paused` | You paused the updates | Resumes them |
+| **Reconnecting** | `stale` | The last update failed. The tooltip says why, and when the last one worked | Pauses the updates |
+| **Offline** | `offline` | Your device has no network | Pauses the updates |
+| **Signed out** | `signed-out` | Your login ended the session: it answered with 401, 403, or a redirect | Loads the page again, so that you can sign in |
+
+A page that does not update itself, such as a paused one, finds out within
+about a minute while its tab is visible. It only asks whether the session
+has ended, and the dashboard reads nothing from the database to answer.
+
+An app that [shows the dashboard in its own page](../guides/dashboard.md#show-it-inside-another-app)
+can watch `data-state`, an attribute of the button, if both pages have the
+same origin. For example, to sign in again:
+
+```js
+const frame = document.querySelector("iframe");
+frame.addEventListener("load", () => {
+  const live = frame.contentDocument.querySelector("[data-live-toggle]");
+  if (!live) return; // not the dashboard, such as a login page
+  new MutationObserver(() => {
+    if (live.dataset.state === "signed-out") signInAgain(); // your function: it loads the frame again
+  }).observe(live, { attributeFilter: ["data-state"] });
+});
+```
+
 ## Overview
 
 The cards at the top count the tasks of every queue, and each leads to their

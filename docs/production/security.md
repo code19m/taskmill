@@ -23,6 +23,12 @@ payload. `ui.New` has **no login** of its own.
   `TASKMILL_UI_READ_ONLY=true`.
 - Pass a `ui.Config.Logger` that adds the signed-in user. Each action is
   logged with the message `dashboard action`, so you see who did what.
+- To let a person do some actions and not others, or to write each action to
+  an audit log before it runs, set `ui.Config.BeforeAction`.
+- If your login ends a session that is idle, don't count the requests that
+  an open page sends by itself: their header `X-Taskmill-Live` is `update`
+  or `session`. If you count them, a dashboard in view keeps its session
+  open.
 - Basic authentication (`TASKMILL_UI_PASSWORD`) has one user for everyone,
   and no lockout or rate limit. Use a long, random password.
 
