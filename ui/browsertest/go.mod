@@ -5,7 +5,7 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
-	github.com/chromedp/cdproto v0.162.4
+	github.com/chromedp/cdproto v0.162.6
 	github.com/chromedp/chromedp v0.24.8
 	github.com/code19m/taskmill v0.14.0
 	github.com/jackc/pgx/v5 v5.13.0
